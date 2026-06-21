@@ -1,0 +1,254 @@
+\section{Method}
+\subsection{Problem Statement}
+This paper considers the problem of vision-based relative pose detection for automated insertion of multi-variant BTB connectors. In a typical assembly pipeline, the robot sequentially performs three stages: recognition and grasping, detection and alignment, and controlled insertion. Since the grasping stage involves relatively large-range motion, the in-hand pose of the connector is inevitably affected by robot positioning error and visual recognition error. As a result, an additional detection-and-compensation step is required before insertion to ensure accurate alignment and stable assembly.
+
+Different from pose estimation in visual navigation, which estimates the absolute pose of the camera with respect to the scene\cite{kendall2015posenet,mur2017orbslam2}, the relative pose considered in this work is defined as the pose difference of the object between two inspection images acquired after two grasping actions. This formulation is motivated by the tight mating requirement of BTB connectors. The typical mating tolerance is approximately $\pm 0.2$ mm, while the empirical absolute positioning error of the robot is around $\pm 0.1$ mm, which is already comparable to the assembly tolerance. If absolute pose estimation is directly used for insertion, the visual measurement error and the robot absolute positioning error will accumulate, thereby substantially reducing the insertion success rate. By contrast, the robot repeatability is about $\pm 0.03$ mm. Therefore, instead of solving an absolute localization problem, we reformulate the task as relative pose detection under a fixed-view inspection setting and exploit repeatable positioning together with pose compensation to achieve higher practical alignment accuracy.
+
+Specifically, before deployment, the robot is first guided by demonstration to complete one successful insertion, and the connector image captured at the inspection station under the nominal grasp is recorded as the reference image, denoted by $I_r$. During subsequent operation, after each grasp, the robot moves the connector to the same fixed inspection station and captures the current image, denoted by $I_s$. The objective is to estimate the planar relative pose of the current image with respect to the reference image,
+\begin{equation}
+\Delta \mathbf{p} = [\Delta x, \Delta y, \Delta \theta]^{\top},
+\end{equation}
+where $\Delta x$ and $\Delta y$ denote in-plane translational offsets and $\Delta \theta$ denotes the rotational offset about the optical axis. Through the calibrated coordinate transformation, this relative pose is converted into an insertion-stage compensation command for the robot end-effector, thereby enabling pose correction prior to mating and stable insertion.
+
+\subsection{MCFR: Mask-Guided Coarse-to-Fine Regression}
+
+Given a reference image $I_r$ and a current image $I_s$, the proposed MCFR estimates their relative pose in three stages: 1) object-aware mask generation, 2) cross-attention coarse regression, and 3) robust photometric refinement. This design decomposes the pose detection process into visual-prior construction, initial regression, and explicit optimization, thereby jointly improving cross-category generalization, robustness in open scenarios, and final alignment accuracy.
+
+\begin{figure*}[htbp]
+\centering
+\includegraphics[scale=0.9]{article/asset/Pic2.png}
+\caption{Three-stage architecture of MCFR. Stage I constructs an object-aware probability prior from SAM responses to suppress background interference. Stage II performs mask-guided coarse regression to estimate an initial relative pose. Stage III refines the estimate through image-domain photometric alignment, yielding the final relative pose.}
+\vspace{-0.25cm}
+\label{fig:framework}
+\end{figure*}
+
+\subsubsection{Object-Aware Mask Generation (OAMG)}
+To mitigate the background spurious correlation discussed in the Introduction and to improve the network's focus on discriminative localization cues, we first construct an object-aware mask as a visual prior. Specifically, we introduce SAM to produce target probability responses without task-specific fine-tuning. For each input image, uniformly distributed grid prompts are placed over the image plane, and the image together with these prompts is fed into SAM. For each prompt point, SAM returns a probability map indicating the likelihood of target presence.
+
+Since some prompts may activate background or irrelevant regions, we further apply a rectangular filtering strategy to discard invalid candidates. Specifically, for each candidate probability map, we extract its dominant contour from the response region and compute a rectangularity score
+\begin{equation}
+\rho_i = \frac{A_i}{A_i^{\mathrm{rect}}},
+\end{equation}
+where $A_i$ is the contour area and $A_i^{\mathrm{rect}}$ is the area of its minimum-area bounding rectangle. Only maps with sufficiently high rectangularity and spatial extent consistent with the connector body are retained, since task-relevant localization cues under the fixed-view setting are typically distributed in an approximately rectangular region. The retained maps are then aggregated by pixel-wise summation followed by $\tanh(\cdot)$ normalization:
+\begin{equation}
+M = \tanh \left( \sum_{i \in \Omega} M_i \right),
+\end{equation}
+where $M_i$ denotes the probability map of the $i$-th prompt, and $\Omega$ is the valid set after filtering. The resulting mask explicitly highlights the connector body and its effective localization regions, thereby suppressing background interference at the input level.
+
+\subsubsection{Cross-Attention Coarse Regression (CACR)}
+
+After obtaining the input image and its object-aware mask, we apply the mask to the image through pixel-wise multiplication to enhance target responses while suppressing the background:
+\begin{equation}
+\tilde{I}_r = I_r \odot M_r, \qquad \tilde{I}_s = I_s \odot M_s,
+\end{equation}
+where $\odot$ denotes element-wise multiplication, and $M_r$ and $M_s$ are the masks corresponding to the reference and current images, respectively.
+
+The two masked images are then encoded by a ViT-based backbone to extract global visual representations. Compared with convolutional architectures, ViT offers better structural scalability and is more suitable for handling the appearance variations introduced by multi-variant connectors. To improve training efficiency and feature quality, we pre-train the ViT encoder using the Masked Autoencoder (MAE) framework\cite{MAE}.
+
+After feature extraction, a mutual cross-attention module is employed to explicitly model the correspondence between the reference and current features, thereby enhancing sensitivity to relative geometric differences. The fused features are then fed into an MLP regression head to obtain an initial estimate of the relative pose:
+\begin{equation}
+\hat{\Delta \mathbf{p}}_0 = [\hat{\Delta x}_0, \hat{\Delta y}_0, \hat{\Delta \theta}_0]^{\top}.
+\end{equation}
+This stage leverages the fitting capability of deep networks to provide a stable initialization for subsequent refinement.
+
+\subsubsection{Robust Photometric Refinement (RPR)}
+Although the coarse regression network provides an effective initial estimate, its performance may still degrade in real deployment due to illumination variation, background disturbance, and cross-category distribution shift. To further improve robustness in open scenarios and enhance the final detection accuracy, we introduce an explicit photometric refinement module on top of the coarse prediction.
+
+Specifically, the coarse estimate $\hat{\Delta \mathbf{p}}_0$ is used as the initialization for optimization, and the corresponding affine transformation is applied to the current image in the image domain.  Let
+\begin{equation}
+I_w = \mathcal{W}(I_s; \Delta \mathbf{p}),
+\end{equation}
+
+where $\mathcal{W}(\cdot)$ denotes the affine image warping parameterized by the relative pose. Intuitively, a more accurate relative pose should yield higher photometric consistency between the warped current image $I_w$ and the reference image $I_r$. Following the normalized cross-correlation (NCC) formulation~\cite{lewis1995fast}, the similarity between $I_r$ and $I_w$ is computed as
+\begin{equation}
+\frac{\sum\limits_{u \in \mathcal{R}} \left(I_r(u)-\bar{I}_r\right)\left(I_w(u)-\bar{I}_w\right)}
+{\sqrt{\sum\limits_{u \in \mathcal{R}} \left(I_r(u)-\bar{I}_r\right)^2}
+\sqrt{\sum\limits_{u \in \mathcal{R}} \left(I_w(u)-\bar{I}_w\right)^2}} \, ,
+\end{equation}
+where $\mathcal{R}$ denotes the valid image region, and $\bar{I}_r$ and $\bar{I}_w$ are the mean intensities of $I_r$ and $I_w$ over $\mathcal{R}$, respectively. The optimization objective is then defined as
+\begin{equation}
+\mathcal{L}_{\mathrm{NCC}} = 1 - \mathrm{NCC}(I_r, I_w).
+\end{equation}
+Compared with direct pixel-wise error, NCC is more robust to global illumination shifts and local contrast changes.
+
+After optimization, the refined relative pose $\hat{\Delta \mathbf{p}}$ is obtained and used for pose compensation before insertion. By combining deep regression with explicit optimization, MCFR preserves cross-category adaptability while further improving detection stability and alignment precision in real assembly scenarios.
+% In this setup, assuming the pose of the BTB socket is known, the robot picks up the BTB plug with a suction cup – a process that introduces initial alignment errors, and performs the assembly task using continuous actions in Cartesian space. During the assembly process, connectors sequentially undergo the Contact-Search-Press stages (see Fig. (a)). Once the search stage is completed, the plug enters the chamfered region, after which the robot adjusts its pose based on force feedback and presses the plug into the snap-fit region\cite{SDU-RAL}. The final press-in is accomplished with a fixed force controller, so the RL policy’s main challenge is achieving alignment during contact and search stages, which is the primary focus of this letter.
+
+% To efficiently utilize visual privileged information, we employ a traditional image processing algorithm based on HSV color space segmentation, combined with EDLine\cite{edline}, to extract the straight line at the bottom edge of the plug (see Fig. (b)). The midpoint pixel coordinates $V_{px}$, $V_{py}$ and the angles relative to the Z-axis $V_{ax}$, $V_{ay}$ are then computed. By comparing these with the theoretical values at search completion, the visual observation $o_{v}$ is obtained:
+% \begin{equation}
+% o_{v} = [\Delta V_{px}, \Delta V_{ax}, \Delta V_{py}, \Delta V_{ay}]
+% \end{equation}
+
+% To ensure continuous plug-socket contact for effective force sensing, we adopt a proportional–derivative (PD) compliance controller in the Z-direction:
+% \begin{equation}
+% \Delta Z = K_p (F_z - F_{z}^{ref}) + K_d (F_z[k]-F_z[k-1])
+% \end{equation}
+% where $K_p$ and $K_d$ represent proportional and derivative gains, respectively, $F_z$ denotes the measured force in the Z-direction at time step $k$, $F_z^{ref}$ is the reference force, and $F_z[k-1]$ indicates the measured force at time step $k-1$.
+
+% This shallow flat insertion task is modeled as a Markov Decision Process (MDP)\cite{MDP}, the action $a_t$ at each time step $t$, is defined as a vector of adjustments in the Cartesian and rotational space:
+% \begin{equation}
+% a_t = [\Delta X, \Delta Y, \Delta \Phi]
+% \end{equation}
+% {\color{red}
+% where $\Delta X$ and $\Delta Y$ are corrections along $+$X and $+$Y of the right-handed socket frame $\{S\}$ (origin $O_{S}$ as shown in Fig. \ref{fig:pic2}(b)), and $\Delta \Phi$ denotes the yaw about $+$Z.}
+
+% To improve training efficiency, the task is initialized with randomized conditions: at the beginning of training, the Tool Central Point (TCP) is assigned a random error $e_{init}$ during a single suction operation, defined as $e_{init} = [\delta X, \delta Y, \delta \Phi]$, where $\delta X$, $\delta Y$, denote translational offsets along the X and Y axes, respectively, and $\delta \Phi$ is the initial yaw rotation about the Z-axis. The state vector $s_t$ is designed to fully utilize force sensor data while ensuring the agent is not directly informed of the initial offset, expressed as:
+% \begin{equation}
+% s_t = [z, F_x, F_y, F_z, M_x, M_y, M_z, o_v, a_{t-1}]\in \mathbb{R}^{14}
+% \end{equation}
+% where $z$ is the position of the plug relative to the socket along the Z-axis, the forces and moments are parallel with the corresponding pose elements, $o_v$ represents visual observations, and $a_{t-1}$ is the previous action to enhance the contextual awareness of the student agent.
+
+% In terms of observability, the teacher agent has full access to the state information with observations $o_t^T = s_t$, while the student agent operates under partial observability with observations $o_t^S = [z, F_x, F_y, F_z, M_x, M_y, M_z, a_{t-1}]\in \mathbb{R}^{10}$, excluding the visual observation $o_v$, relying solely on force, moment, and the previous action data.
+
+
+
+
+% The reward function guides the agents’ training process by minimizing assembly time and applied forces during the insertion task. It is defined as:
+% \begin{equation}
+% r=r_s+r_d
+% \end{equation}
+% where $r_s$ represents a sparse reward that evaluates the outcome of each episode. A positive $r_s$ is awarded to the agents when: (i) the Z-position of the TCP falls below the target depth $D$, (ii) the force along the Z-direction remains below the target force $F_{done}$, and (iii) the forces, torques, and TCP position throughout the assembly process stay within their respective predefined limits. Conversely, if any limit is exceeded, the task is considered failed, and $r_s$ is assigned a negative value. The dense reward 
+% $r_d$ is formulated as:
+% \begin{equation}
+% r_d = -h_{step} N_{step} - h_f ||F||_2 - h_m ||M||_2
+% \end{equation}
+%  where \( h_{step} \), \( h_f \), and \( h_m \) are manually designed coefficients, \( N_{step} \) denotes the number of steps in the current episode. \( F = [F_x, F_y, F_z] \) and \( M = [M_x, M_y, M_z] \) represent the force and moment vectors. This reward structure drives the agents to optimize both efficiency and safety\cite{GAI}.
+ 
+% The ultimate objective of this task is to train an optimal student policy, denoted \( \pi_s^* \), that maximizes the expected discounted reward over the future trajectory under partial observability conditions, such that:
+% \begin{equation}
+%  \pi_s^* = \arg\max_{\pi_s} \mathbb{E} \left[ \sum_{t=0}^{\infty} \gamma^t r_t \right] 
+% \end{equation}
+% where \( \pi_s \) represents the student policy, \( \mathbb{E} \) denotes the expectation over the trajectory, \( \gamma \in (0, 1) \) is the discount factor, and \( r_t \) is the reward at time step \( t \). 
+
+% Unlike previous two-stage privileged learning methods, we propose an Actor-Critic architecture based on SAC with dual actors to foster information exchange between the teacher and student during training (see Fig. \ref{fig:pic3}). To mitigate the information loss experienced by the student under partial observability and to align the observation perspectives of the teacher and student agents, we stack a sequence of previous observations as the current input for the agents, $O_t=[o_t,o_{t-1},...o_{t-N-1}]$, where $N$ is the history length. Additionally, we employ a powerful sequence-processing model, specifically a Transformer with positional encoding\cite{transformer}, as the encoder for the agents, which enables more effective extraction of information from historical observations.
+% \subsubsection{Teacher-Student Co-Learning Structure}
+% In contrast to the single-actor architecture in standard SAC, we introduce a dual-actor structure comprising a teacher agent and a student agent. The critic component remains consistent with the standard SAC critic design, evaluating the teacher agent based on the current state and executed actions, computing the value function, and performing self-gradient updates. 
+
+% For the teacher agent, beyond the standard entropy and value losses, we propose a Teacher Quality Loss (TQL) incorporated into the policy gradient update. This loss quantifies the disparity between the policy distributions of the teacher agent and the student agent, measured using the Kullback-Leibler (KL) divergence:
+% \begin{equation}
+% L_{TQ} = D_{\text{KL}}(\pi_T(\cdot | O_t^T) || \pi_S(\cdot | O_t^S))
+% \end{equation}
+% where \( D_{\text{KL}} \) denotes the KL divergence, \( \pi_T(\cdot | O_t^T) \) and \( \pi_S(\cdot | O_t^S) \) are the Teacher and Student policy distributions conditioned on their respective observations \( O_t^T \) and \( O_t^S \) at time step \( t \). {\color{red}By Pinsker’s inequality\cite{Cover2006} and the performance–difference lemma\cite{TQL}, we derive:
+% \begin{equation}
+% |J(\pi_T)-J(\pi_S)|
+%       \;\le\;L_{\max}\sqrt{2\,L_{\mathrm{TQ}}}
+% \label{eq:TQL_gap}
+% \end{equation}
+% where $J(\pi)=\mathbb{E}_{\tau\sim\pi}
+%      \!\bigl[\sum_{t=0}^{\infty}\gamma^{t}r_t\bigr]$ is the expected
+% discounted return, $|r_t|\!\le\!R_{\max}$, and
+% $L_{\max}=R_{\max}/(1-\gamma)^2$. Minimizing $L_{\mathrm{TQ}}$
+% therefore directly upper-bounds the teacher–student performance gap during online training. At the same time, it encourages the teacher to rely on student-accessible features, thereby mitigating modality imbalance and ultimately enhancing student performance.
+
+% The final actor objective is a convex combination
+% \begin{equation}
+% \label{eq:actor_final}
+% \mathcal{L}_{\text{actor}}
+%       =(1-\lambda)\,L_{\text{SAC}}+\lambda\,L_{\mathrm{TQ}},
+% \end{equation}
+% with $\lambda\!\in\![0,1]$ and we set $\lambda=0.5$ for all experiments.}
+
+
+% Training the student agent requires developing two skills: "learning to see" and "learning to act"\cite{learningbycheat}. To facilitate this, we split the student agent into two parts – an encoder and a Multi-Layer Perceptron (MLP) – and introduce two corresponding mechanisms: a self-learning loss for the encoder, and a weight-copying strategy for the MLP.
+
+% For the student agent’s encoder, given the differing observation conditions between the student and teacher agents, we design a separate optimizer for the Student encoder during training and provide a supervised signal by minimizing the discrepancy between the encoder outputs of the two agents to enhance its "learning to see" capability. The self-learning loss is defined as:
+% \begin{equation}
+% L_{SL} = \text{MSE}(f_t^S, f_t^T)
+% \end{equation}
+% where \( \text{MSE} \) denotes the Mean Squared Error, and \( f_t^S \), \( f_t^T \) represent the output features of the Student and Teacher encoders at time step \( t \), respectively. 
+
+% For the MLP, since both agents operate in the same environment and perform identical tasks, copying weights from the Teacher to the Student MLP improves training efficiency for the "learning to act" skill, so we adopt Polyak Averaging\cite{Polyak1992} to update the student agent’s MLP parameters from the Teacher’s weights. Specifically, the student agent’s MLP parameters are updated as:
+% \begin{equation}
+% \theta_S \gets \tau \theta_T + (1 - \tau) \theta_S
+% \end{equation}
+% where \( \theta_S \) and \( \theta_T \) are the parameters of the Student and Teacher MLPs, respectively, and \( \tau \in [0, 1] \) is the Polyak Averaging coefficient controlling the update rate.
+% \subsubsection{Policy Selector}
+% In the standard SAC algorithm, the agent refines its model through environmental interactions. The teacher agent, leveraging visual privileged information, employs straightforward actions that steadily enhance its performance and dominate the replay buffer early in training. In contrast, the student agent, whose decisions rely on force information, tends to exhibit oscillatory movements unlike the Teacher’s straightforward actions, thereby impeding its effective training. This disparity, caused by modality imbalance and delayed learning, leads to a distribution shift, further widening the training gap between the two agents.
+
+% To mitigate this issue, inspired by DAgger\cite{dagger}, we leverage SAC’s off-policy nature to design a Policy Selector (PS). Unlike DAgger, which relies on human-provided data and is tailored for imitation learning, our approach operates online within an RL framework, probabilistically selecting actions from either the teacher or the student for execution. The action selection at each time step 
+% $t$ is governed by:
+% \begin{equation}
+% a_t \sim \begin{cases} 
+% \pi_T(\cdot | O_t^T), & \text{with probability } p, \\
+% \pi_S(\cdot | O_t^S), & \text{with probability } 1-p 
+% \end{cases}
+% \end{equation}
+% where \( \pi_T(\cdot | O_t^T) \) and \( \pi_S(\cdot | O_t^S) \) are the Teacher and Student policy distributions conditioned on their respective observations at time \( t \), and \( p \) is the probability of selecting the Teacher’s action. 
+% {\color{red}
+% We quantify the distribution shift caused by teacher actions by introducing the mixed occupancy measure $\rho_{\text{mix}}= (1-p)\,\rho_{\pi_S} + p\,\rho_{\pi_T}$,  where
+% $\rho_{\pi}$ is the standard
+% $\gamma$-discounted state–action occupancy induced by policy $\pi$. By convexity of the KL divergence with respect to its first argument
+% (Jensen’s inequality\cite{Cover2006}): 
+% \begin{equation}
+% D_{\mathrm{KL}}\!\bigl(\rho_{\text{mix}}\Vert\rho_{\pi_S}\bigr)
+%       \le p\,D_{\mathrm{KL}}\!\bigl(\rho_{\pi_T}\Vert\rho_{\pi_S}\bigr)
+% \label{eq:ps_bound}
+% \end{equation}
+% which shows that the distribution shift introduced by teacher samples decays linearly with~$p$.}
+% To let the Student gradually assume full control as training progresses, we anneal~$p$ via
+% \begin{equation}
+% p(t) = p_0 \cdot \alpha^{\lfloor t / L \rfloor
+% }
+% \end{equation}
+% where $p_{0}$ is the initial teacher probability, $\alpha\!\in\!(0,1)$ is the decay factor, $L$ is the update interval, and $\lfloor\cdot\rfloor$ denotes the floor operator.  As $p(t)\!\to\!0$, \eqref{eq:ps_bound} guarantees that the distribution shift vanishes, leaving a fully autonomous student policy.
+
+% \subsubsection{Other Implementation Details}
+% To ensure robust and reliable learning, we employ three mutually reinforcing mechanisms during training. 
+% (i) To prevent exploding updates in the early teacher phase, every gradient
+% vector \(g\) is clipped to a maximum \(\ell_2\)-norm  via \(g \leftarrow g\,\min\!\bigl(1,\,2/(\lVert g\rVert_2+10^{-6})\bigr)\).
+% (ii) Beyond SAC’s entropy regularization we add Gaussian action noise,
+% \(\tilde a_t = a_t + \mathcal N\!\bigl(0,\,0.5\,\lVert a_t\rVert\bigr)\),
+% which enlarges the exploration space and teaches the student to recover
+% from perturbations.  
+% (iii) Finally, to curb an over-reliance on privileged visual features we
+% inject Gaussian noise into each visual observation,
+% \(\tilde o_v = o_v + \mathcal N\!\bigl(0,\,0.2\,\lVert o_v\rVert\bigr)\),
+% thereby encouraging the agents to exploit force feedback as well.
+
+% \paragraph{Gradient Clip}
+% To address the instability in gradient updates during the early training phase of the teacher agent, where insufficient training and multifactor influences may disrupt gradient propagation, we apply gradient norm clipping by scaling the gradients as \( g \gets g \cdot \min\left(1, \frac{c}{\|g\|_2 + \epsilon}\right) \), where \( g \) is the gradient vector, \( \|g\|_2 \) is its L2 norm, \( c > 0 \) is the maximum norm, and \( \epsilon = 10^{-6} \) ensures numerical stability.
+
+% \paragraph{More Exploration}
+% Building on SAC’s entropy maximization, we introduce action noise to enhance exploration and train the student agent’s ability to recover from errors, adding noise as \( \tilde{a}_t = a_t + \mathcal{N}(0, 0.5 \cdot \text{scale}(a_t)) \), where \( a_t \) is the original action, \( \tilde{a}_t \) is the noisy action, and \( \text{scale}(a_t) \) represents the action magnitude.
+
+% \paragraph{Modal Balance}
+% The efficiency of visual privileged information may lead the teacher agent to rapidly learn modality-specific features. To encourage greater reliance on force feedback, we add some noise to the visual information \( o_v \) as \( \tilde{o}_v = o_v + \mathcal{N}(0, 0.2 \cdot \text{scale}(o_v)) \), where \( \tilde{o}_v \) is the noisy observation and \( \text{scale}(o_v) \) represents the magnitude of \( o_v \).
+% \subsubsection{Other Implementation Details}
+
+% \paragraph{Gradient Clip}  
+% Each gradient vector \(g\) is rescaled to keep its Euclidean norm below \(c\):
+% \(g \leftarrow g\,\min\!\bigl(1,\,c/(\lVert g\rVert_2+\!10^{-6})\bigr)\).
+
+% \paragraph{Exploration noise}  
+% To enlarge the exploration space beyond SAC’s entropy bonus we inject Gaussian
+% noise: \(\tilde a_t = a_t + \mathcal N\!\bigl(0,\,0.5\,\lVert a_t\rVert\bigr)\).
+
+% \paragraph{Modal balance}  
+% To curb vision dominance and promote the use of force feedback, each visual
+% observation is perturbed:  
+% \(\tilde o_v = o_v + \mathcal N\!\bigl(0,\,0.2\,\lVert o_v\rVert\bigr)\).
+% \begin{algorithm}
+% \caption{Visual Privileged Co-Learning Algorithm}
+% \label{alg:vpcl}
+% \begin{algorithmic}[1]
+% \State \textbf{Input:} Environment $\text{Env}$, history length $N$, initial probability $p_0$, decay factor $\alpha$, step interval $L$
+% \State \textbf{Initialize:} teacher agent $\pi_T$, student agent $\pi_S$, critic $Q$, target critic $Q_{\text{target}}$, replay buffer $\mathcal{B}$, probability $p \gets p_0$
+% \For{each episode}
+%     \State Reset $\text{Env}$, get initial observation $O_0$
+%     \For{each step}
+%         \State Sample $a_t^T \sim \pi_T(\cdot | O_t^T)$, $a_t^S \sim \pi_S(\cdot | O_t^S)$
+%         \State Select $a_t = \begin{cases} a_t^T & \text{with prob. } p \\ a_t^S & \text{with prob. } 1 - p \end{cases}$
+%         \State Add action noise $\tilde{a}_t=a_t + \mathcal{N}(0, 0.5 \cdot \text{scale}(a_t)) $
+%         \State Execute $\tilde{a}_t$, observe $O_{t+1}$, $r_t$
+%         \State Store $(O_t, \tilde{a}_t, r_t, O_{t+1})$ in $\mathcal{B}$
+%     \EndFor
+%     \State Sample batch from $\mathcal{B}$
+%     \State Update $Q$ with $L_{SAC}^Q$
+%     \State Update $\pi_T$ with $L_{SAC}^\pi + L_{TQ}$
+%     \State Update $\pi_S$'s encoder with $L_{SL}$
+%     \State Soft update $\pi_S$'s MLP from $\pi_T$'s MLP
+%     \State Soft update $Q_{\text{target}}$
+%     \State Decay $p$ using $p \gets p_0 \cdot \alpha^{\lfloor t / L \rfloor}$
+% \EndFor
+% \end{algorithmic}
+% \end{algorithm}

@@ -1,0 +1,305 @@
+\section{Experiments}
+\subsection{Overview}
+Experiments are conducted from three aspects: dataset-level evaluation, real-world insertion testing on the BTB mating testbed, and a practical smartphone assembly task. On the self-constructed multi-variant dataset, the proposed method is compared with representative baselines, together with ablation studies and occlusion sensitivity visualization. On the BTB mating testbed, batch insertion experiments on multiple connector variants are performed to evaluate real-world insertion success rates. Finally, a real smartphone and camera-module insertion task is used to verify the feasibility of the proposed method in a complete assembly pipeline.
+
+\subsection{Experimental Setup}
+
+\subsubsection{Hardware}
+The experimental platform is shown in Fig. \ref{fig:hardware}. A UR5e manipulator is used as the robotic platform, with a repeatability of $\pm 0.03$ mm. An EPick vacuum gripper is adopted to grasp miniature connector components. An Intel RealSense D405 is used for grasp-stage visual localization, while a Hikvision MV-CS060-10GC monocular camera with a resolution of $3072 \times 2048$ is used for high-precision relative pose detection. A BTB mating testbed that integrates 10 connector sockets is constructed for batch insertion experiments. In addition, a Redmi K40 smartphone and camera modules are used to validate the proposed method in a realistic assembly scenario. A component tray is used for the initial placement and grasping of parts. Fig. \ref{fig:hardware}(b) shows representative BTB connectors and camera-module components used in the experiments.
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[scale=0.72,trim=0 0 0 0,clip]{article/asset/Pic4-2.png}
+\caption{Experimental platform and representative test objects. (a) Real assembly setup, including the recognition camera, vacuum gripper, BTB mating testbed, detection camera, real smartphone, and component tray. (b) Representative BTB connectors and smartphone camera-module components used in the experiments.}
+\vspace{-0.25cm}
+\label{fig:hardware}
+\end{figure}
+
+\subsubsection{Dataset Collection}
+The dataset is collected by grasping each part with the robot and randomly perturbing its pose within the range of $[\pm 4.5\ \mathrm{mm}, \pm 3\ \mathrm{mm}, \pm 10^{\circ}]$. The dataset includes 10 BTB connector variants and 3 smartphone camera modules, with 300 image pairs collected for each variant. To improve robustness under varying illumination, we additionally collect 300 image pairs under weak lighting and 300 image pairs under strong lighting for a yellow-plated BTB connector featuring 24 pins with a pin pitch of 0.35 mm. The robot relative motion is used as the ground-truth relative pose label. In total, the dataset contains 4500 samples, which are split into the training, validation, and test sets with a ratio of 8:1:1.
+
+To evaluate the impact of background spurious correlation, the original test split is further post-processed to construct a simulated deployment test set. Specifically, the connector region is first segmented from each test image and then composited onto a separately captured empty background image of the fixed inspection station. As a result, only the connector pose varies while the background remains fixed, which better matches the visual condition in real deployment after grasping.
+
+\subsubsection{Model Configuration and Training}
+All experiments are conducted on a workstation equipped with an Intel Core i7-13700KF CPU and an NVIDIA GeForce RTX 4080 Super GPU. The encoder adopts a ViT-Base architecture. Before supervised training, the encoder is pre-trained in a self-supervised manner using the MAE framework on the collected images to improve scene representation. To reduce GPU memory usage during training, SAM is used only for offline preprocessing to generate object-aware masks, which are saved as RGB images. The CACR network is then trained with shared encoder weights for the two branches and supervised by an MSE loss. The supervised training of the CACR network runs for 100 epochs and takes approximately 22 minutes.
+
+\subsection{Algorithm Comparison and Ablation Study}\label{subsec:alg_comp}
+We evaluate all methods using mean absolute translation error (Trans. MAE), mean absolute rotation error (Rot. MAE), and their corresponding maximum errors. Two representative baselines are implemented for comparison. \textbf{YOLO+LDA:} following Mou et al.~\cite{mou2022pose}, this analytical pipeline combines YOLO-based feature extraction with LDA-based geometric analysis. Since many connectors share yellow pin regions, it first segments the yellow pin array using YOLO, then computes the localization center from the centroids of the segmented pin masks, and finally estimates the rotation through LDA-based manifold analysis. \textbf{ResNet50+LSTM:} implemented following Yang et al.~\cite{BUAA-TIE}, this Siamese end-to-end regression model uses a pre-trained ResNet50 as the image encoder, and regresses the concatenated feature vectors with an LSTM head.
+
+\begin{table*}[t]
+\centering
+\caption{Quantitative comparison of different methods on the validation and test sets.}
+\label{tab:quantitative_comparison}
+\setlength{\tabcolsep}{4pt}
+\renewcommand{\arraystretch}{1.15}
+\scriptsize
+\begin{tabular}{l|cccc|cccc}
+\toprule
+\multirow{2}{*}{Model}
+& \multicolumn{4}{c|}{Validation Set}
+& \multicolumn{4}{c}{Test Set} \\
+\cmidrule(lr){2-5} \cmidrule(lr){6-9}
+& Trans. MAE (mm)
+& Rot. MAE ($^\circ$)
+& Trans. Max. (mm)
+& Rot. Max. ($^\circ$)
+& Trans. MAE (mm)
+& Rot. MAE ($^\circ$)
+& Trans. Max. (mm)
+& Rot. Max. ($^\circ$) \\
+\midrule
+YOLO+LDA      & 0.095 & 0.117
+ & 0.283 & 0.331 & 0.094 & 0.142 & 0.280 & \textbf{0.428} \\
+ResNet50+LSTM   & 0.103 & 0.316 & 0.339 & 1.027 & 1.062 & 1.335 & 3.690 & 4.712 \\
+MCFR w/o OAMG & 0.021 & 0.047 & 0.076 & \textbf{0.213} & 0.793 & 0.192 & 3.049 & 1.138 \\
+MCFR w/o RPR  & 0.021 & 0.025 & 0.159 & 0.245 & 0.052 & 0.257 & 0.533 & 1.295 \\
+MCFR (Ours)   & \textbf{0.013} & \textbf{0.015} & \textbf{0.064} & 0.498 & \textbf{0.027} & \textbf{0.126} & \textbf{0.196} & 0.833 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[scale=0.31,trim=0 8 0 4,clip]{article/asset/Pic3.png}
+\caption{Comparison of mean errors on the validation and test sets. The figure reports the performance changes under the fixed-background test setting and the stability advantage of the proposed method.}
+\vspace{-0.25cm}
+\label{fig:error}
+\end{figure}
+We further conduct two ablation studies. \textbf{MCFR w/o OAMG:} MCFR without object-aware mask generation. \textbf{MCFR w/o RPR:} MCFR without robust photometric refinement. As shown in Table~\ref{tab:quantitative_comparison} and Fig.~\ref{fig:error}, the proposed MCFR achieves the lowest mean translation and rotation errors on both the validation and test sets. On the validation set, MCFR achieves a Trans. MAE of 0.013 mm and a Rot. MAE of 0.015$^\circ$, which are lower than those of all baselines. On the test set, it still maintains the best mean performance, with a Trans. MAE of 0.027 mm and a Rot. MAE of 0.126$^\circ$, while ResNet50+LSTM degrades to 1.062 mm and 1.335$^\circ$, respectively. In addition, MCFR also achieves the smallest maximum translation errors on both sets, i.e., 0.064 mm on the validation set and 0.196 mm on the test set.
+
+The ablation results further validate the necessity of both modules. In particular, when the object-aware mask is removed, the test Trans. MAE increases sharply from 0.027 mm to 0.793 mm, indicating that the model becomes highly sensitive to the fixed-background deployment setting. By contrast, the full model maintains stable accuracy, showing that the mask prior effectively mitigates background spurious correlation by encouraging the network to rely on connector-intrinsic cues rather than background displacement. Moreover, removing the robust photometric refinement module leads to a noticeable degradation from 0.027 mm to 0.052 mm in test Trans. MAE and from 0.126$^\circ$ to 0.257$^\circ$ in test Rot. MAE, confirming the importance of explicit optimization for accurate and robust deployment.
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[scale=1.028,trim=0 0.5 0 5,clip]{article/asset/Pic3-2.png}
+\caption{Occlusion sensitivity visualization. (a) Input image. (b) Occlusion sensitivity map. (c) Overlay result. The top row corresponds to the model without the object-aware mask, while the bottom row corresponds to the model with the mask prior, illustrating the difference in attention regions.}
+\vspace{-0.25cm}
+\label{fig:attention}
+\end{figure}
+
+In addition to quantitative evaluation, we further visualize the model attention through occlusion sensitivity maps~\cite{zeiler2014visualizing}. Specifically, local image patches are occluded and the resulting prediction degradation is measured to estimate the contribution of each pixel region. The visualization shows that, with the object-aware mask, the network mainly focuses on the BTB connector body, with the highest contribution concentrated around the pin region. By contrast, the model without the mask tends to rely more on image boundaries and the circular outer contour of the gripper in the background. This observation is consistent with the quantitative ablation results and further verifies that the proposed mask prior suppresses background interference and improves deployment robustness.
+
+\subsection{Real-World Insertion Experiments}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[scale=0.95,trim=0 0 0 0,clip]{article/asset/Pic5.png}
+\captionsetup{justification=raggedright, singlelinecheck=false}
+\caption{Complete execution pipeline in the real smartphone assembly task, including recognition, grasping, detection, alignment, insertion, and homing, demonstrating the closed-loop deployment of the proposed method in a practical task.}
+\label{fig:real-world}
+\vspace{-0.25cm}
+\end{figure*}
+To evaluate the practical deployment performance of the proposed method, we further conduct real-world insertion experiments, including batch BTB insertion tests and smartphone assembly tests. In this subsection, we focus on the most representative end-to-end baseline and the practically deployable variants of the proposed framework, namely the \textbf{ResNet50+LSTM} baseline, \textbf{MCFR w/o RPR}, and the complete \textbf{MCFR}. A trial is counted as successful if the connector is fully assembled before the contact force along the insertion direction reaches 25~N.
+
+First, batch insertion experiments are conducted on the BTB mating testbed using 8 BTB connector variants. For each category, 50 full trials are performed, and the real-world insertion success rate is recorded. Fig.~\ref{fig:real-world-insertion} compares the success rates of the three methods across the 8 connector variants. The horizontal-axis labels indicate the connector specifications: the first two digits denote the pin pitch (e.g., 35 represents 0.35~mm), while the suffix ``P'' denotes the number of pins (e.g., 24P indicates 24 pins). As the pin count increases, the connector typically becomes more slender and is more prone to jamming under slight alignment errors, thereby imposing stricter requirements on pose estimation and compensation accuracy.
+
+\begin{figure}[tbp]
+\centering
+\includegraphics[scale=0.9,trim=0 0 0 0,clip]{article/asset/Pic7-2.png}
+\caption{Real-world insertion success rates of three methods on 8 BTB connector variants. The horizontal-axis labels encode the pin pitch and pin count of each connector variant, reflecting the difference in assembly difficulty across specifications.}
+\vspace{-0.25cm}
+\label{fig:real-world-insertion}
+\end{figure}
+
+The results show that the average insertion success rates of the three methods over the 8 connector variants are 22\%, 94\%, and 99.25\%, respectively. In particular, the ResNet50+LSTM baseline performs substantially worse across all connector variants, and its success rate drops more noticeably on connectors with larger pin counts. By contrast, MCFR w/o RPR already maintains a high success rate for most connector variants, while the complete MCFR consistently achieves the best performance across all tested connectors. These results indicate that the proposed method not only improves offline pose estimation accuracy but also translates this advantage into significantly higher success rates in practical insertion tasks.
+
+The main reason for this performance gap is the mismatch between real deployment conditions and the training data distribution. In the actual inspection station, the background remains fixed, whereas the training data are mainly collected by moving the grasped part with random robot perturbations, which can cause end-to-end regression models to rely on background displacement cues. When the deployment background no longer follows the training distribution, implicit regression models such as ResNet50+LSTM are more prone to performance degradation. In contrast, MCFR suppresses background spurious correlation through the object-aware mask prior and further improves alignment precision through explicit photometric refinement, resulting in stronger stability and robustness in real deployment.
+
+Finally, we further validate the transferability of the proposed method in a real smartphone camera-module insertion task. The complete pipeline, including recognition, grasping, detection, alignment, insertion, and homing, is successfully executed, as shown in Fig.~\ref{fig:real-world}. Despite the tighter structural constraints and higher assembly difficulty in the real smartphone scenario, the proposed method remains effective for relative pose detection and insertion correction, demonstrating its feasibility in practical deployment for intelligent terminal assembly.
+
+% We evaluate our algorithm through four real-world experiments—comparative, ablation, deployment, and robustness tests.  All methods are first pre-trained in simulation with identical hyper-parameters and step counts, then fine-tuned under the same real-world setup to ensure a fair comparison.
+
+% Fig.~\ref{fig:pic4} shows the experimental setup: a UR5e manipulator fitted with an SRI M3815B force/torque sensor and a Robotiq Epick gripper carrying a 2 mm suction cup. Vision is provided by two orthogonal monochrome cameras (Hik MV-CS050-10UM, MF1628M-8MP lenses) with back-lighting. Training and tests use OK-23GM030-04 BTB connectors (34 pins) whose plug is perturbed by $\pm0.2$–$\pm0.8$ mm in X/Y and $\pm6^{\circ}$ in yaw relative to the socket. The robot runs Cartesian position control at 10 Hz; images and filtered wrench data stream at 20 Hz from separate processes. Computation is executed on an Intel i7-13700KF workstation with an NVIDIA RTX 4080 GPU.
+
+
+
+% \begin{table*}[t]
+%   \caption{Performance Comparison on Two Additional Connector Types (T-type and O-type). Each row reports the result for one metric under a specific connector.}
+%   \label{tab:extra-connectors}
+%   \centering
+%   \renewcommand{\arraystretch}{1.4}
+%   \begin{tabular}{clcccccccc}
+%     \toprule
+%     \textbf{Connector} & \textbf{Metric} &
+%     \textbf{Ours (VPCL)} &
+%     \textbf{VPCL (w/o PS)} &
+%     \textbf{VPCL (w/o TQL)} &
+%     \textbf{VPCL (Teacher)} &
+%     \textbf{VFB\textendash SAC} &
+%     \textbf{FB\textendash SAC} &
+%     \textbf{TSPL} &
+%     \textbf{Spiral Search} \\
+%     \midrule
+%     \multirow{3}{*}{T-type} 
+%       & SR (\%)         & \textbf{99} & 94 & 93 & \textbf{99} & \textbf{99} & 90 & 92 & 78 \\
+%       & AS              & \textbf{13.89} & 14.17 & 13.96 & \textbf{13.75} & \textbf{12.54} & 14.80 & 17.12 & 37.49 \\
+%       & $F_\text{p}$ (N)& \textbf{0.338} & 0.370 & 0.444 & \textbf{0.341} & \textbf{0.284} & 0.366 & 0.438 & 0.652 \\
+%     \midrule
+%     \multirow{3}{*}{O-type}
+%       & SR (\%)         & \textbf{99} & 92 & 89 & \textbf{99} & \textbf{100} & 89 & 91 & 82 \\
+%       & AS              & \textbf{22.31} & 23.27 & 24.09 & \textbf{21.73} & \textbf{18.81} & 25.60 & 23.11 & 32.39 \\
+%       & $F_\text{p}$ (N)& \textbf{0.204} & 0.205 & 0.226 & \textbf{0.208} & \textbf{0.172} & 0.257 & 0.307 & 0.356 \\
+%     \bottomrule
+%   \end{tabular}
+%   \vspace{-2mm}
+% \end{table*}
+
+% \begin{table*}[t]
+%   \caption{Quantitative Results of the Algorithm Comparison and Ablation Study.}
+%   \label{tab:perf-wide}
+%   \centering
+%   \renewcommand{\arraystretch}{1.5}
+%   \begin{tabular}{lcccccccc}
+%     \toprule
+%     \textbf{Metric} &
+%     \textbf{Ours (VPCL)} &
+%     \textbf{VPCL (Teacher)} &
+%     \textbf{VPCL (w/o PS)} &
+%     \textbf{VPCL (w/o TQL)} &
+%     \textbf{VFB\textendash SAC} &
+%     \textbf{FB\textendash SAC} &
+%     \textbf{TSPL} &
+%     \textbf{Spiral Search} \\
+%     \midrule
+%     SR (\%)    & \textbf{92.17} & \textbf{94.67} & 87.50 & 88.83  & \textbf{99.00} & 73.67 & 83.83 & 72.83 \\
+%     AS         & \textbf{13.20} & \textbf{8.46} & 16.03 & 13.93  &  \textbf{6.59} & 19.73 & 19.01 & 30.74 \\
+%     {\color{red}${F}_{\text{p}}$ (N)} & {\color{red}\textbf{0.43}} & {\color{red}\textbf{0.43}} & {\color{red}0.51} & {\color{red}0.59}  & {\color{red}\textbf{0.41}} & {\color{red}0.44} & {\color{red}0.66} & {\color{red}0.87} \\
+%     \bottomrule
+%   \end{tabular}
+%   \vspace{-2mm}
+% \end{table*}
+% \subsubsection{Simulation Details}
+
+% We implement a BTB-assembly environment in Robosuite~\cite{robosuite}. 
+% The compliant suction cup is approximated by a six-spring, 6-DoF model~\cite{OMR-IROS}, and BTB connectors are represented by convex-decomposed CAD meshes. Two orthogonal virtual cameras provide privileged visual observations $o_v$ to the Teacher.
+% At each episode onset, spring stiffness/damping, contact friction, and joint servo gains are uniformly perturbed by ±10 \% to expose the policy to a broad range of plausible dynamics. 
+% {\color{red}
+% Although this domain randomization narrows the sim-to-real gap, the spring model cannot reproduce the rubber suction cup’s visco-elastic hysteresis, leaving sub-millimeter residuals that degrade zero-shot transfer. 
+% Consequently, after $100\,\text{k}$ simulated steps, we perform an additional $20\,\text{k}$ real-world fine-tuning steps before final evaluation.
+% On a single NVIDIA RTX 4080, completing these $20\,\text{k}$ real-world steps takes 1.5 h. The deployed policy has an inference time of 5 ms, while using only 21 MB of GPU memory (fine-tuning peaks at 129 MB), making the method industrial-deployment friendly.
+% \subsubsection{Evaluation Metrics}
+% Owing to the teacher agent’s continual intervention during training, on-line reward and success curves are not representative of the student agent’s performance. Therefore, we save checkpoints throughout the training process and test them upon completion. Performance is reported with three off-line metrics: (i) success rate (SR), (ii) average steps (AS), and (iii) mean peak force $F_{\text{p}}=\operatorname{mean}\!\bigl(\max(\sqrt{F_x^{2}+F_y^{2}})\bigr)$, where SR reflects overall task reliability, AS measures execution efficiency, and \(F_{\text{p}}\) assesses safety and quality for the robotic assembly task.
+% }
+
+% In addition to our teacher and student agents, we evaluate four baselines:
+% {\color{red}
+% \begin{enumerate}
+%     \item \textbf{Vision and Force-Based SAC (VFB-SAC):} SAC with fused visual and force inputs, providing an empirical upper bound under full observability.
+%     \item \textbf{Force-Based SAC (FB-SAC):} Same network architecture and hyper-parameters as VFB-SAC but without vision , serving as a canonical force-based RL baseline. 
+%     \item \textbf{Two-Stage Privileged Learning (TSPL):} Our refined implementation of the latest PL methods for assembly tasks~\cite{handral,OMR-IROS}, which combines the feature regression idea of~\cite{OMR-IROS} with the action-imitation scheme of~\cite{handral}. VFB-SAC is trained as the privileged teacher, then its observation features and actions are jointly distilled into a force-only student with DAgger~\cite{dagger}. 
+%     \item \textbf{Spiral Search:} A predefined circular-spiral trajectory that remains the prevailing industrial strategy for connector insertion~\cite{kang2022uncertainty}. 
+% \end{enumerate}
+
+
+
+% To quantify the contribution of each module, we additionally train two VPCL variants: \textbf{VPCL (w/o TQL)}, and \textbf{VPCL (w/o PS)}. All methods are trained with three  random seeds and, after convergence, assessed in 200 trials with randomized initial states to ensure statistically robust results.
+
+% As shown in Table~\ref{tab:perf-wide} and visualized by the learning curves in Fig.~\ref{fig:pic5}, the proposed VPCL achieves the best force-only performance, converging to a 92.17\% SR with only 13.2 AS and $F_{\text{peak}}$ of 0.43 N, Fig.~\ref{fig:pic6} further depicts a representative force trajectory: the student keeps a mild compressive $F_z$ for contact maintenance while injecting small oscillatory $F_x$/$F_y$ components to explore the socket pose. Without teacher's guidance, FB‐SAC—trained on the same force input as VPCL, finishes almost 20 percentage points (pp) lower (73.67\%) and takes 1.5$\times$ more steps, showing that force-only exploration struggles to learn an effective policy in this task. The classical Spiral Search baseline performs worst, whose behavior shows that fixed-increment motions cannot cope with suction cup's compliance: small steps are dissipated, while larger ones bypass the chamfer and miss the socket. With privileged vision, VFB-SAC attains the overall best performance. However, its two-stage distilled counterpart, TSPL, collapses SR to 83.83\% once visual input is removed and pushes forces to 0.66 N. In contrast, our VPCL―trained under the same sensory restriction―surpasses TSPL by 8.34 pp while keeping forces below 0.45 N, demonstrating that online co-learning transfers privileged cues far more effectively than offline distillation. The regularized VPCL (Teacher) trails VFB-SAC by 4.3 pp—an intentional trade-off that favours knowledge transfer to the student over teacher's performance.}
+
+
+% In the ablation analysis, removing the TQL slows convergence and trims the final SR by $\approx$\,3 pp, whereas disabling the PS hurts both data-efficiency and accuracy, dropping SR to 87.5 \% and raising AS to 16.0. These degradations are also reflected in safety: $F_{peak}$ rises from 0.43 N (VPCL) to 0.51 N without PS and to 0.59 N without TQL. In concert, TQL keeps the teacher focused on student-observable cues, while PS gradually familiarizes the student with its own state distribution; this synergy is essential to VPCL’s state-of-the-art, vision-free performance in BTB assembly.
+% {\color{red}
+% To further analyze the ablation modules and guide hyper-parameter selection, we sweep the decay factor
+% $\alpha$ of the PS and the weight
+% $\lambda$ of the TQL over $\{0.1,0.2,\dots,0.9\}$. Fig.~\ref{fig:pic7} indicates that the SR stays above
+% \(90\%\) for \(\alpha\in[0.36,0.70]\) and
+% \(\lambda\in[0.15,0.53]\), reaching a peak of \(92\%\) at
+% \(\alpha=\lambda=0.5\).
+% \begin{figure}[tbp]
+% \centering
+% \includegraphics[scale=1.09,trim=8 0 8 0,clip]{article/asset/pic7.pdf}
+% \caption{SR versus hyper-parameter value for
+%            PS and TQL. Colored vertical lines mark the recommended range where SR stays above $90\%$.}
+% \vspace{-0.25cm}
+% \label{fig:pic7}
+% \end{figure}
+% Outside these ranges, a smaller \(\alpha\) fails to counter distribution shift, whereas an overly large \(\lambda\) over-constrains the teacher’s updates—SR falls below \(75\%\) when \(\lambda = 0.8\). Accordingly, all experiments use \(\alpha=\lambda=0.5\).}
+
+
+% \subsection{Deployment Experiments}
+% {\color{red}
+% We further validate VPCL’s zero-shot transfer capability on a Huawei P30 assembly platform. Three essential BTB assembly tasks are considered: battery (8 pins), screen (40 pins), and motherboard flex cable (60 pins) (see Fig.~\ref{fig:pic8}). In accordance with process constraints, each BTB joint is mated only after its functional module is fully assembled. The test connectors differ significantly from the connectors seen in training, showing distinct pin counts, lead-in micro-geometries (e.g., chamfers), and cable-induced tensile constraint force. These mechanical disparities intensify the force-regulation and decision-making demands placed on the policy, providing a stringent test of VPCL’s generalization. }
+% % We next conduct deployment experiments on a real smartphone platform to evaluate the zero-shot transfer ability of our algorithm. We select the Huawei P30 smartphone as the experimental platform, focusing on the motherboard flex cable, screen, and battery for testing (see Fig.~\ref{fig:pic7}). These components adhere to the assembly process constraints, meaning that the BTB assembly is performed only after the functional modules are fully assembled.
+
+% We assess all previously introduced algorithms, except the vision-dependent VFB-SAC and VPCL (Teacher). For each test component, we conduct 100 trials with randomly initialized errors identical to those in Sec.~IV-C. The results are summarized in Table. \ref{tab:zero_shot_transfer}.
+
+% \begin{table}[t]
+% \centering
+% \caption{Zero-shot transfer performance on a real smartphone platform}
+% \label{tab:zero_shot_transfer}
+% \renewcommand{\arraystretch}{1.2}
+% \setlength{\tabcolsep}{2.5pt} % column spacing
+% \small{%
+% \begin{tabular}{l c c c c c c c c c}
+% \toprule
+% \multirow{2}{*}{\textbf{Method}}
+% & \multicolumn{3}{c}{\textbf{Battery}}
+% & \multicolumn{3}{c}{\textbf{Screen}}
+% & \multicolumn{3}{c}{\textbf{Flex Cable}} \\
+% \cmidrule(lr){2-4}\cmidrule(lr){5-7}\cmidrule(lr){8-10}
+% & \textbf{SR} & \textbf{AS} & $\boldsymbol{F}_{\text{p}}$
+% & \textbf{SR} & \textbf{AS} & $\boldsymbol{F}_{\text{p}}$
+% & \textbf{SR} & \textbf{AS} & $\boldsymbol{F}_{\text{p}}$ \\
+% \midrule
+% VPCL (ours)         & \textbf{97} & 10.93 & \textbf{.41} & \textbf{99} &  \textbf{9.80} & \textbf{.39} & \textbf{96} &  \textbf{8.46} & \textbf{.43} \\
+% VPCL (w/o PS)       & 91 & \textbf{10.27} & .44 & 98 & 10.37 & .46 & 90 & 15.38 & .49 \\
+% VPCL (w/o TQL)      & 86 & 15.03 & .60 & 94 & 14.23 & .87 & 88 & 14.02 & .65 \\
+% FB-SAC              & 83 & 12.59 & .46 & 91 & 12.73 & .61 & 86 & 10.98 & .52 \\
+% TSPL                & 78 & 17.77 & .71 & 83 & 28.28 & .98 & 72 & 20.50 & .76 \\
+% Spiral Search       & 83 & 31.69 & .83 & 78 & 30.78 & .87 & 76 & 26.98 & .91 \\
+% \bottomrule
+% \end{tabular}%
+% \begin{tablenotes}[flushleft]\footnotesize
+% \item \textbf{Note:} SR~(\%), $F_{\text{p}}$~(N).
+% \end{tablenotes}
+% }
+% \vspace{-0.25cm}
+% \end{table}
+
+% \begin{table}[t]
+% \centering
+% \caption{Zero-shot transfer performance on a real smartphone platform}
+% \label{tab:zero_shot_transfer}
+% \renewcommand{\arraystretch}{1.2}
+% \setlength{\tabcolsep}{2.5pt} % column spacing
+% \small{%
+% \begin{tabular}{l c c c c c c c c c}
+% \toprule
+% \multirow{2}{*}{\textbf{Method}}
+% & \multicolumn{3}{c}{\textbf{Battery}}
+% & \multicolumn{3}{c}{\textbf{Screen}}
+% & \multicolumn{3}{c}{\textbf{Flex Cable}} \\
+% \cmidrule(lr){2-4}\cmidrule(lr){5-7}\cmidrule(lr){8-10}
+% & \textbf{SR} & \textbf{AS} & ${\color{red}\boldsymbol{F}_{\text{p}}}$
+% & \textbf{SR} & \textbf{AS} & ${\color{red}\boldsymbol{F}_{\text{p}}}$
+% & \textbf{SR} & \textbf{AS} & ${\color{red}\boldsymbol{F}_{\text{p}}}$ \\
+% \midrule
+% VPCL (ours)         & \textbf{97} & 10.93 & {\color{red} \textbf{.41}} & \textbf{99} &  \textbf{9.80} & {\color{red} \textbf{.39}} & \textbf{96} &  \textbf{8.46} & {\color{red} \textbf{.43}} \\
+% VPCL (w/o PS)       & 91 & \textbf{10.27} & {\color{red} .44} & 98 & 10.37 & {\color{red} .46} & 90 & 15.38 & {\color{red} .49} \\
+% VPCL (w/o TQL)      & 86 & 15.03 & {\color{red} .60} & 94 & 14.23 & {\color{red} .87} & 88 & 14.02 & {\color{red} .65} \\
+% FB-SAC              & 83 & 12.59 & {\color{red} .46} & 91 & 12.73 & {\color{red} .61} & 86 & 10.98 & {\color{red} .52} \\
+% TSPL                & 78 & 17.77 & {\color{red} .71} & 83 & 28.28 & {\color{red} .98} & 72 & 20.50 & {\color{red} .76} \\
+% Spiral Search       & 83 & 31.69 & {\color{red} .83} & 78 & 30.78 & {\color{red} .87} & 76 & 26.98 & {\color{red} .91} \\
+% \bottomrule
+% \end{tabular}%
+% \begin{tablenotes}[flushleft]\footnotesize
+% \item \textbf{Note:} SR~(\%), ${\color{red}F_{\text{p}}}$~{\color{red}(N)}.
+% \end{tablenotes}
+% }
+% \vspace{-0.25cm}
+% \end{table}
+
+
+% The performance of most algorithms improves from the flex cable to the screen component, likely due to more compliant chamfered regions that facilitate assembly. Nevertheless, our VPCL method maintains over 95\% success on all three components (battery, screen, flex cable), significantly outperforming the best baseline in each case. This highlights the robust transfer capability of our algorithm. In contrast, TSPL exhibits suboptimal performance on these tasks, suggesting that a student agent trained via supervised learning possesses limited generalization ability for this class of tasks. Conversely, FB-SAC’s performance improves moderately. Observations indicate that it often navigates the chamfered region via oscillatory motions, suggesting that active exploration effectively leverages force feedback. This implies that strategies derived from active exploration effectively leverage force perception capabilities. However, a performance gap remains between FB-SAC and our algorithm, further corroborating the effectiveness of our approach.
+
+% \subsection{ Robustness Experiments}
+% To further evaluate the robustness of VPCL under realistic operational disturbances, we introduce Gaussian noise (zero-mean) into the action outputs, gradually increasing the noise level to simulate disturbances such as robot jitter or control latency. We compare our algorithm against FB-SAC and TSPL on the battery BTB insertion task, with each experimental group comprising 100 trials featuring randomly initialized errors. The evaluation results are shown in Fig.~\ref{fig:pic9}.
+
+% \begin{figure}[tbp]
+% \centering
+% \includegraphics[scale=0.86,trim=5 6 0 0,clip]{article/asset/pic9.pdf}
+% \caption{Robustness experiment results comparing VPCL with baseline methods under varying action noise levels. Colored vertical lines indicate noise thresholds where respective algorithms' performance significantly deteriorates.}
+% \vspace{-0.25cm}
+% \label{fig:pic9}
+% \end{figure}
+% The results reveal that as noise levels increase, all algorithms exhibit varying degrees of performance degradation in terms of both success rate and average steps. VPCL demonstrates exceptional resilience to increasing noise levels, maintaining over a 95\% success rate until noise levels reach \(\sigma = 1.2\). Beyond this threshold, the performance notably deteriorates. In contrast, FB-SAC and TSPL exhibit significant downward trends at much lower noise levels, specifically \(\sigma = 0.6\) and \(\sigma = 0.4\), respectively. Furthermore, as for the average steps, the escalation of noise levels undermines the effectiveness of policy execution across all algorithms. However, algorithms with differing capabilities display distinct behaviors. Our algorithm consistently achieves the highest success rate with the fewest steps under equivalent noise conditions, underscoring its superior robustness.
